@@ -5,3 +5,9 @@ pandas==2.0.3
 
 # Data Visualization
 matplotlib==3.11.2
+
+# Notebook (EDA interaktif): src/02b_eda.ipynb
+# Catatan Windows: instalasi bisa gagal karena batas panjang path (260 karakter);
+# gunakan virtual environment (venv) jika terjadi error "Long Path" saat pip install.
+jupyterlab
+ipykernel

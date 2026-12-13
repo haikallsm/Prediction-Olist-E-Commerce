@@ -84,6 +84,7 @@ olist-bigdata/
 ├── src/
 │   ├── 01_data_exploration.py
 │   ├── 02_data_understanding.py
+│   ├── 02b_eda.ipynb
 │   ├── 03_prepare_dataset.py
 │   ├── 04_train_logistic_regression.py
 │   ├── 05_compare_class_weight.py
@@ -122,7 +123,7 @@ git clone <URL_REPOSITORY>
 Masuk ke direktori proyek:
 
 ```bash
-cd olist-bigdata
+cd Prediction-Olist-E-Commerce
 ```
 
 ### 2. Instalasi Dependency Python
@@ -172,7 +173,14 @@ Dashboard dapat diakses melalui browser:
 
 ## Alur Eksperimen
 
-Seluruh proses eksperimen dijalankan secara bertahap menggunakan Apache Spark dan Hadoop HDFS.
+Eksperimen dijalankan bertahap dalam **dua lingkungan** yang berbeda:
+
+| Lingkungan | Tahap | Alasan |
+|---|---|---|
+| **Apache Spark + HDFS (Docker)** | Step 1, 2, 3–8 | Pemrosesan data terdistribusi — inti mata kuliah Big Data |
+| **Lokal (Python + Pandas + Matplotlib)** | Step 2b (EDA), Step 9 (visualisasi) | EDA membutuhkan grafik inline dan iterasi cepat; `spark-submit` hanya mencetak teks ke console sehingga tidak menghasilkan visualisasi |
+
+**Catatan urutan:** Step 1 dan 2 hanya menampilkan hasil ke console (tidak menyimpan file), sehingga **Step 2b tidak bergantung padanya**. EDA membaca langsung dari `data/raw/` — file CSV yang sama dengan yang di-upload ke HDFS — sehingga hasilnya konsisten. Step 2b dapat dijalankan kapan saja, bahkan sebelum Docker dinyalakan.
 
 ### Step 1 — Data Exploration
 
@@ -212,6 +220,69 @@ Jalankan:
 
 ```bash
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/02_data_understanding.py
+```
+
+### Step 2b — EDA dan Analisis Korelasi
+
+Tahap ini melengkapi data understanding dengan Exploratory Data Analysis menggunakan **Pandas secara lokal** (tidak membutuhkan Docker/HDFS), membaca langsung dari `data/raw/`. Seluruh analisis tersaji dalam **notebook Jupyter** `src/02b_eda.ipynb`, di mana setiap tahap disertai penjelasan konsep dan cara membaca hasilnya.
+
+> **Mengapa EDA lokal, bukan Spark?** Step 1–2 dan 3–8 berjalan di Spark/HDFS karena memang pemrosesan data terdistribusi. EDA dijalankan secara lokal karena membutuhkan visualisasi (grafik tertanam di notebook) yang tidak bisa dihasilkan oleh `spark-submit`. Keduanya membaca **file CSV yang sama** di `data/raw/`, sehingga angka yang dihasilkan identik — tidak ada data yang "berpindah" antar lingkungan.
+
+Analisis yang dilakukan:
+
+1. **Data quality** lima dataset: ringkasan tabel, missing value per kolom, duplikat kunci utama, integritas join, dan validitas logis timestamp.
+2. **Rekonstruksi label dan fitur** — identik dengan `03_prepare_dataset.py`, sehingga analisis mencerminkan dataset model sebenarnya (96.470 baris).
+3. **Analisis korelasi** (justifikasi pemilihan fitur): matriks korelasi Pearson, korelasi tiap fitur terhadap `is_late`, serta Cramer's V untuk fitur kategorikal `customer_state`.
+4. **Analisis univariat**: statistik deskriptif dan outlier IQR, distribusi fitur numerik, late rate per bulan, distribusi status pesanan, dan frekuensi kategori produk.
+
+Instalasi dependensi notebook (sekali saja):
+
+```cmd
+python -m pip install jupyterlab ipykernel
+```
+
+Jalankan:
+
+```cmd
+jupyter lab src\02b_eda.ipynb
+```
+
+Lalu pilih **Run → Run All Cells**. Notebook ini sudah dieksekusi penuh, sehingga seluruh output dan grafik langsung terlihat tanpa menjalankan ulang.
+
+> **Catatan Windows:** instalasi `jupyterlab` kadang gagal dengan error path
+> *"No such file or directory ... Long Path"* karena batas panjang path 260 karakter.
+> Solusinya gunakan virtual environment:
+>
+> ```cmd
+> python -m venv --system-site-packages venv
+> venv\Scripts\python.exe -m pip install jupyterlab ipykernel
+> venv\Scripts\jupyter-lab src\02b_eda.ipynb
+> ```
+
+Seluruh hasil (CSV dan grafik PNG) disimpan di `outputs/analysis/eda/`:
+
+```text
+outputs/analysis/eda/
+├── table_overview.csv
+├── missing_values.csv
+├── duplicates.csv
+├── join_integrity.csv
+├── timestamp_validity.csv
+├── row_counts.csv
+├── correlation_matrix.csv
+├── correlation_vs_target.csv
+├── feature_summary.csv
+├── late_rate_by_state.csv
+├── late_rate_by_month.csv
+├── order_status_distribution.csv
+├── category_top15.csv
+├── 01_order_status_distribution.png
+├── 02_numeric_distributions.png
+├── 03_correlation_heatmap.png
+├── 04_correlation_vs_target.png
+├── 05_late_rate_by_state.png
+├── 06_late_rate_by_month.png
+└── 07_category_top15.png
 ```
 
 ### Step 3 — Dataset Preparation dan Preprocessing
@@ -438,6 +509,26 @@ Berdasarkan eksperimen yang telah dilakukan, dataset hasil preprocessing memilik
 | Persentase terlambat | 8,11% |
 
 Data menunjukkan adanya ketidakseimbangan kelas antara pesanan tepat waktu dan terlambat.
+
+### Hasil EDA dan Analisis Korelasi
+
+Berdasarkan `02b_eda.ipynb`, kualitas data tergolong baik: tidak ada duplikat kunci utama maupun orphan key antar tabel. Beberapa temuan penting:
+
+- Missing value terdapat pada kolom timestamp pesanan (`order_delivered_customer_date` 2,98%, `order_delivered_carrier_date` 1,79%) dan `product_category_name` (1,85%).
+- Terdapat 1.603 item dengan kategori produk kosong setelah join, serta 8 pesanan berstatus `delivered` tanpa tanggal penerimaan (dihapus saat pembentukan label).
+- Validitas timestamp cukup baik; 1.359 pesanan memiliki tanggal serah ke kurir sebelum pembayaran disetujui (perlu dicatat sebagai anomali, bukan menghapus data).
+
+Korelasi Pearson fitur terhadap target `is_late` relatif lemah, khas pada masalah klasifikasi dengan banyak faktor:
+
+| Fitur | Korelasi |
+|---|---:|
+| `estimated_delivery_days` | -0,0598 |
+| `same_state_ratio` | -0,0564 |
+| `seller_count` | -0,0279 |
+| `purchase_month` | -0,0254 |
+| `total_freight` | +0,0253 |
+
+Nilai korelasi yang rendah ini menjadi dasar pemilihan seluruh 12 fitur (tidak ada fitur yang dapat dieliminasi hanya berdasarkan korelasi linear), sekaligus menegaskan perlunya Class Weight dan threshold tuning. Untuk fitur kategorikal `customer_state`, Cramer's V terhadap `is_late` sebesar **0,1287** — asosiasi lemah namun non-trivial, dengan rentang late rate antar negara bagian cukup lebar (SP 5,89% vs AL 23,93%).
 
 ### Hasil Evaluasi Threshold Tuning
 
