@@ -1,0 +1,105 @@
+Step 1 Data Exploration
+1. buat direktori di HDFS untuk upload dataset
+   docker compose exec namenode hdfs dfs -mkdir -p /olist/raw
+   docker compose exec namenode hdfs dfs -mkdir -p /olist/processed
+   docker compose exec namenode hdfs dfs -mkdir -p /olist/results
+
+2. Upload dataset ke HDFS
+   docker compose exec namenode sh -c "hdfs dfs -put -f /data/raw/*.csv /olist/raw/"
+
+3. Membaca lima CSV dari HDFS dan Data Exploration
+   docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/01_data_exploration.py
+
+Step 2 Data Understanding dan EDA
+akan melakukan tiga analisis awal:
+- Analisis 1: Distribusi status pesanan (order_status).
+- Analisis 2: Kelengkapan timestamp pengiriman.
+- Analisis 3: Distribusi keterlambatan pengiriman berdasarkan perbandingan tanggal aktual dan estimasi.
+
+jalankan data_understanding (EDA)
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/02_data_understanding.py
+
+Step 3 prepare_dataset
+jalankan prepare_dataset (preprocessing)
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/03_prepare_dataset.py
+
+permission HDFS jika tidak bisa diakses
+docker compose exec namenode hdfs dfs -chmod -R 777 /olist/processed
+
+untuk menyimpan hasil preprocessing dataset
+docker compose exec namenode hdfs dfs -ls /olist/processed/
+
+
+- import ke direktori windows
+Salin dataset dari HDFS ke container NameNode
+docker compose exec namenode hdfs dfs -get -f /olist/processed/model_dataset /tmp/model_dataset
+
+Salin dari container Docker ke Windows
+docker compose cp namenode:/tmp/model_dataset data/processed/model_dataset
+
+periksa hasil
+dir data\processed\model_dataset
+
+Step 4 Training Logistic Regression
+docker compose exec namenode hdfs dfs -chmod 777 /olist/results
+
+jalankan Training Logistic Regression
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/04_train_logistic_regression.py
+
+jika error disuruh install numpy
+Install NumPy di Spark Master sebagai root
+docker compose exec -u root spark-master python3 -m pip install numpy==1.24.4
+
+Install NumPy di Spark Worker sebagai root
+docker compose exec -u root spark-worker python3 -m pip install numpy==1.24.4
+
+cek hasil training
+docker compose exec namenode hdfs dfs -ls /olist/results/
+
+Step 5 perbandingan class Weight
+05_compare_class_weight adalah kode Perbandingan Logistic Regression tanpa Class Weight dan dengan Class Weight
+Tujuannya adalah mengetahui apakah pembobotan kelas yang sebelumnya kita gunakan benar-benar membantu model mendeteksi pesanan terlambat.
+Metrik perbandingan
+- Accuracy
+- Precision kelas terlambat
+- Recall kelas terlambat
+- F1-score kelas terlambat
+- AUC
+
+jalankan perbandingan
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/05_compare_class_weight.py
+
+step 6 threshold tunning
+install pandas di spark master dan spark worker
+docker compose exec -u root spark-master python3 -m pip install pandas==2.0.3
+docker compose exec -u root spark-worker python3 -m pip install pandas==2.0.3
+
+jalankan tunning
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/06_threshold_tuning.py
+
+
+Step 7 prediction_analysis
+jalan prediction_analysis
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/07_prediction_analysis.py
+
+
+step 8 Visualisasi Hasil Eksperimen dan Penyusunan Hasil Penelitian.
+jalankan 08_export_visualization_data
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/08_export_visualization_data.py
+
+buat direktori di analysis
+mkdir outputs\analysis\visualization_data
+
+salin file dari container Spark ke folder proyek
+docker cp olist-spark-master:/tmp/olist_visualization_data/. outputs/analysis/visualization_data/
+
+
+Step 9 Visualisasi Hasil Eksperimen
+install matplotlib jika tidak
+python -m pip install matplotlib
+
+buat folder Visualisasi
+mkdir outputs\analysis\visualizations
+
+jalankan scripts untuk Visualisasi di direktori utama proyek
+python src\09_visualize_results.py

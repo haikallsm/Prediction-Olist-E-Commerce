@@ -1,0 +1,86 @@
+
+# ==================================================
+# PYTHON
+# ==================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+
+# ==================================================
+# JUPYTER
+# ==================================================
+.ipynb_checkpoints/
+
+# ==================================================
+# ENVIRONMENT & SECRETS
+# ==================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# ==================================================
+# DATASET
+# ==================================================
+data/processed/*
+
+# Keep folder structure
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# ==================================================
+# OUTPUTS / EXPERIMENT RESULTS
+# ==================================================
+outputs/analysis/*
+outputs/metrics/*
+outputs/models/*
+outputs/predictions/*
+
+# Keep folder structure
+!outputs/analysis/.gitkeep
+!outputs/metrics/.gitkeep
+!outputs/models/.gitkeep
+!outputs/predictions/.gitkeep
+
+# ==================================================
+# SPARK & HADOOP
+# ==================================================
+spark-warehouse/
+metastore_db/
+derby.log
+*.log
+logs/
+
+# ==================================================
+# DOCKER
+# ==================================================
+*.pid
+
+# ==================================================
+# IDE & EDITORS
+# ==================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ==================================================
+# TEMPORARY FILES
+# ==================================================
+*.tmp
+*.temp
+*.bak
+*.old

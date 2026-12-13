@@ -1,0 +1,110 @@
+
+services:
+  namenode:
+    image: apache/hadoop:3.4.3
+    container_name: olist-namenode
+    hostname: olist-namenode
+    command: ["hdfs", "namenode"]
+    ports:
+      - "9870:9870"
+    volumes:
+      - ./config/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./config/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - ./data/raw:/data/raw:ro
+      - olist_namenode_data:/hadoop/dfs/name
+    environment:
+      ENSURE_NAMENODE_DIR: /hadoop/dfs/name/current
+    networks:
+      - olist-network
+    restart: unless-stopped
+
+  datanode:
+    image: apache/hadoop:3.4.3
+    container_name: olist-datanode
+    hostname: olist-datanode
+    command: ["hdfs", "datanode"]
+    ports:
+      - "9864:9864"
+    volumes:
+      - ./config/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./config/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
+      - olist_datanode_data:/hadoop/dfs/data
+    depends_on:
+      - namenode
+    networks:
+      - olist-network
+    restart: unless-stopped
+
+  spark-master:
+    image: apache/spark:3.5.6
+    container_name: olist-spark-master
+    hostname: olist-spark-master
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - olist-spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    environment:
+      SPARK_MASTER_HOST: olist-spark-master
+      SPARK_MASTER_PORT: 7077
+      SPARK_MASTER_WEBUI_PORT: 8080
+      HADOOP_CONF_DIR: /opt/spark/conf
+    volumes:
+      - ./config/hadoop/core-site.xml:/opt/spark/conf/core-site.xml:ro
+      - ./config/hadoop/hdfs-site.xml:/opt/spark/conf/hdfs-site.xml:ro
+      - ./src:/opt/spark-apps
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    networks:
+      - olist-network
+    restart: unless-stopped
+
+  spark-worker:
+    image: apache/spark:3.5.6
+    container_name: olist-spark-worker
+    hostname: olist-spark-worker
+    entrypoint: [""]
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - --host
+      - olist-spark-worker
+      - --port
+      - "7078"
+      - --webui-port
+      - "8081"
+      - --cores
+      - "2"
+      - --memory
+      - 1G
+      - spark://olist-spark-master:7077
+    environment:
+      SPARK_WORKER_CORES: 2
+      SPARK_WORKER_MEMORY: 1G
+      SPARK_WORKER_WEBUI_PORT: 8081
+      HADOOP_CONF_DIR: /opt/spark/conf
+    volumes:
+      - ./config/hadoop/core-site.xml:/opt/spark/conf/core-site.xml:ro
+      - ./config/hadoop/hdfs-site.xml:/opt/spark/conf/hdfs-site.xml:ro
+      - ./src:/opt/spark-apps
+    ports:
+      - "8081:8081"
+    depends_on:
+      - spark-master
+    networks:
+      - olist-network
+    restart: unless-stopped
+
+networks:
+  olist-network:
+    name: olist-bigdata-net
+    driver: bridge
+
+volumes:
+  olist_namenode_data:
+  olist_datanode_data:
