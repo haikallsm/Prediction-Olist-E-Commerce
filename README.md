@@ -53,7 +53,7 @@ Kelima dataset disimpan dalam direktori `data/raw/`.
 ## Struktur Direktori
 
 ```text
-olist-bigdata/
+Prediction-Olist-E-Commerce/
 │
 ├── article/
 │   └── ...
