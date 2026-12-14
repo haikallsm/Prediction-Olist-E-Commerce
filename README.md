@@ -530,6 +530,39 @@ Korelasi Pearson fitur terhadap target `is_late` relatif lemah, khas pada masala
 
 Nilai korelasi yang rendah ini menjadi dasar pemilihan seluruh 12 fitur (tidak ada fitur yang dapat dieliminasi hanya berdasarkan korelasi linear), sekaligus menegaskan perlunya Class Weight dan threshold tuning. Untuk fitur kategorikal `customer_state`, Cramer's V terhadap `is_late` sebesar **0,1287** — asosiasi lemah namun non-trivial, dengan rentang late rate antar negara bagian cukup lebar (SP 5,89% vs AL 23,93%).
 
+### Hasil Training (Step 4)
+
+Hasil evaluasi model Logistic Regression dengan Class Weight pada data testing (80:20, seed=42):
+
+| Metrik | Hasil |
+|---|---:|
+| Accuracy | `0,6575` |
+| Weighted Precision | `0,8856` |
+| Weighted Recall | `0,6575` |
+| Weighted F1-score | `0,7335` |
+| AUC | `0,7022` |
+| Late Precision | `0,1494` |
+| Late Recall | `0,6519` |
+| Late F1-score | `0,2431` |
+
+### Hasil Perbandingan Class Weight (Step 5)
+
+Perbandingan model tanpa Class Weight (baseline) dan dengan Class Weight pada data testing yang sama:
+
+| Metrik | Baseline | Weighted |
+|---|---:|---:|
+| Accuracy | `0,9156` | `0,6575` |
+| Weighted F1 | `0,8753` | `0,7335` |
+| AUC | `0,7012` | `0,7022` |
+| Late Precision | `0,0000` | `0,1494` |
+| Late Recall | `0,0000` | `0,6519` |
+| Late F1 | `0,0000` | `0,2431` |
+
+**Interpretasi:** 
+Pembobotan kelas menaikkan recall kelas Late dari `0,0000` menjadi `0,6519` dengan kenaikan precision `0,0000` → `0,1494`, sehingga F1 kelas Late membaik dari `0,0000` ke `0,2431`."
+
+> **Catatan:** Hasil Step 4 dan Step 5 berasal dari pembagian data 80:20 (`seed=42`) dan merupakan eksperimen terpisah — model final yang digunakan pada Step 7–9 dibangun ulang di Step 6.
+
 ### Hasil Evaluasi Threshold Tuning
 
 Model menggunakan 12 fitur dan threshold terpilih sebesar 0,60 berdasarkan F1-score kelas terlambat pada data validasi.
