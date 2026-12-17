@@ -741,108 +741,142 @@ Nilai korelasi yang rendah ini menjadi dasar pemilihan seluruh 12 fitur (tidak a
 
 ### Hasil Training (Step 4)
 
-> **⚠️ PERINGATAN — ANGKA DI BAWAH ADALAH HASIL RUN LAMA.**
-> Tabel "Hasil Training (Step 4)", "Hasil Perbandingan Class Weight (Step 5)", dan "Hasil Evaluasi Threshold Tuning" berasal dari **pembagian data yang berbeda-beda** (80:20 `seed=42` untuk Step 4–5 dan 64:16:20 `seed=2026` untuk Step 6), sehingga **belum** *apple-to-apple*.
->
-> Pada pipeline terbaru seluruh skrip sudah diseragamkan ke **64:16:20 `seed=42`**. Jalankan ulang **Step 4 → 5 → 6 → 6b → 7 → 8**, lalu **perbarui angka pada tabel-tabel di bawah ini** dengan hasil run baru. Sumber angka baru:
-> - baris `TEST FINGERPRINT | rows=... | checksum=...` yang **identik** di semua skrip,
-> - `outputs/analysis/metrics/metrics_comparison.json` & `metrics_threshold_tuning.json`,
-> - `outputs/predictions/evaluation_summary.json`.
+Seluruh eksperimen (Step 4, 5, 6, 6b, dan 7) dijalankan pada split konstan **`64:16:20` (`seed=42`)** dengan bukti keterulangan:
 
-Hasil evaluasi model Logistic Regression dengan Class Weight pada data testing (80:20, seed=42 — **run lama**):
+- **`TEST FINGERPRINT`:** `rows=19,193 | checksum=-2438312247` (`test_fingerprint_match: true`)
+- **Distribusi split:** Train `62.003` baris (`57.001` tepat waktu, `5.002` terlambat), Validation `15.274` baris, Test `19.193` baris (`17.573` tepat waktu, `1.620` terlambat)
+- **Waktu eksekusi Step 4:** `Read HDFS = 7,118s`, `Model fit = 10,907s`
+
+Hasil evaluasi model Logistic Regression dengan Class Weight (`11,3956`) pada data testing:
 
 | Metrik | Hasil |
 |---|---:|
-| Accuracy | `0,6575` |
-| Weighted Precision | `0,8856` |
-| Weighted Recall | `0,6575` |
-| Weighted F1-score | `0,7335` |
-| AUC | `0,7022` |
-| Late Precision | `0,1494` |
-| Late Recall | `0,6519` |
-| Late F1-score | `0,2431` |
+| Accuracy | `0,6573` |
+| Weighted Precision | `0,8852` |
+| Weighted Recall | `0,6573` |
+| Weighted F1-score | `0,7333` |
+| AUC | `0,7020` |
+| Late Precision | `0,1489` |
+| Late Recall | `0,6488` |
+| Late F1-score | `0,2422` |
+
+Confusion Matrix (Step 4): `TP = 1.051`, `FP = 6.009`, `FN = 569`, `TN = 11.564`.
 
 ### Hasil Perbandingan Class Weight (Step 5)
 
-Perbandingan model tanpa Class Weight (baseline) dan dengan Class Weight pada data testing yang sama:
+Perbandingan model tanpa Class Weight (Baseline) dan dengan Class Weight (`11,3956`) pada data uji yang sama (`64:16:20`, `seed=42`, `checksum=-2438312247`):
 
-| Metrik | Baseline | Weighted |
+| Metrik | Baseline (0,50) | Weighted (0,50) |
 |---|---:|---:|
-| Accuracy | `0,9156` | `0,6575` |
-| Weighted F1 | `0,8753` | `0,7335` |
-| AUC | `0,7012` | `0,7022` |
-| Late Precision | `0,0000` | `0,1494` |
-| Late Recall | `0,0000` | `0,6519` |
-| Late F1 | `0,0000` | `0,2431` |
+| Accuracy | `0,9156` | `0,6573` |
+| Weighted F1 | `0,8753` | `0,7333` |
+| AUC | `0,7008` | `0,7020` |
+| Late Precision | `0,0000` | `0,1489` |
+| Late Recall | `0,0000` | `0,6488` |
+| Late F1 | `0,0000` | `0,2422` |
+| Confusion Matrix | `TP=0, FP=0, FN=1620, TN=17573` | `TP=1051, FP=6009, FN=569, TN=11564` |
+| Waktu Latih (`fit`) | `11,565s` | `4,137s` |
 
 **Interpretasi:** 
-Pembobotan kelas menaikkan recall kelas Late dari `0,0000` menjadi `0,6519` dengan kenaikan precision `0,0000` → `0,1494`, sehingga F1 kelas Late membaik dari `0,0000` ke `0,2431`."
-
-> **Catatan (run lama):** Angka pada tabel Step 4 dan Step 5 berasal dari pembagian data 80:20 (`seed=42`) dan merupakan eksperimen terpisah. Pada pipeline terbaru, Step 4, 5, dan 6 semuanya memakai **64:16:20 (`seed=42`)** sehingga Baseline, Weighted, dan Weighted + Threshold Optimal dievaluasi pada **data uji 20% yang identik** — perbarui tabel ini setelah run ulang.
-
-> **Yang berubah pada pipeline terbaru:**
-> - Split seragam `64:16:20`, `seed=42` di `04`, `05`, `06`, dan `06b`.
-> - Setiap skrip mencetak `TEST FINGERPRINT` (rows + checksum) sebagai bukti test set identik.
-> - Setiap skrip mencetak timing `Read HDFS`, `transform`, dan `model.fit()`.
-> - `05` menyimpan `outputs/analysis/metrics/metrics_comparison.json`.
+Meskipun model Baseline memiliki `Accuracy` tinggi (`0,9156`), model gagal mendeteksi seluruh 1.620 pesanan terlambat (`Late Recall = 0,0000`). Pembobotan kelas (`11,3956`) berhasil menaikkan `Late Recall` menjadi `0,6488` dan `Late F1` menjadi `0,2422`, dengan *trade-off* berupa penurunan `Accuracy` (`0,6573`) dan kenaikan *false positive* (`6.009`).
 
 ### Hasil Evaluasi Threshold Tuning
 
-Model menggunakan 12 fitur dan threshold terpilih sebesar 0,60 berdasarkan F1-score kelas terlambat pada data validasi.
+Pemindaian *threshold* dari `0,10` hingga `0,90` pada data validasi (`15.274` baris) menghasilkan ambang terbaik **`0,60`** (Validation Precision `0,1784`, Recall `0,4012`, F1 `0,2469`).
 
-Hasil pengujian pada data testing:
+Hasil pengujian pada data testing (`19.193` baris, `seed=42`, `checksum=-2438312247`):
 
-| Metrik | Hasil |
+| Metrik | Hasil (Threshold `0,60`) |
 |---|---:|
-| Accuracy | 0,8024 |
-| Precision (Late) | 0,1873 |
-| Recall (Late) | 0,4250 |
-| F1-score (Late) | 0,2600 |
+| Accuracy | `0,8031` |
+| Precision (Late) | `0,1889` |
+| Recall (Late) | `0,4049` |
+| F1-score (Late) | `0,2577` |
+| Waktu Latih (`fit`) | `10,731s` |
 
-Confusion Matrix:
+Confusion Matrix (`threshold = 0,60`):
 
 | Aktual / Prediksi | On-time | Late |
 |---|---:|---:|
-| On-time | 14.792 | 2.903 |
-| Late | 905 | 669 |
+| On-time | 14.757 | 2.816 |
+| Late | 964 | 656 |
 
-> **Catatan (run lama):** Angka tersebut berasal dari eksperimen threshold tuning dengan pembagian 64:16:20 tetapi `seed=2026`, sehingga **data uji-nya berbeda** dengan eksperimen Step 4–5 (`seed=42`) dan tidak boleh dibandingkan langsung.
->
-> Pada pipeline terbaru seed diseragamkan menjadi **`seed=42`** di semua skrip, sehingga tabel Baseline vs Weighted vs Weighted + Threshold Optimal kini memakai **data uji yang sama persis** dan dapat dibandingkan langsung. Perbarui angka setelah run ulang.
+**Ringkasan Perbandingan 3 Skenario (Apple-to-Apple, `seed=42`):**
+
+| Skenario | Threshold | Accuracy | Late Precision | Late Recall | Late F1 |
+|---|---:|---:|---:|---:|---:|
+| Baseline (tanpa weight) | `0,50` | `0,9156` | `0,0000` | `0,0000` | `0,0000` |
+| Weighted (`11,3956`) | `0,50` | `0,6573` | `0,1489` | `0,6488` | `0,2422` |
+| **Weighted + Optimal Threshold** | **`0,60`** | **`0,8031`** | **`0,1889`** | **`0,4049`** | **`0,2577`** |
 
 ### Hasil Analisis Spark SQL (Step 3b) — untuk diisi setelah run ulang
 
-Tempelkan output tiga `spark.sql()` dari `03b_spark_sql_analysis.py` (file CSV tersedia di `outputs/analysis/spark_sql/`):
+Output tiga query `spark.sql()` dari `03b_spark_sql_analysis.py` (sumber: `outputs/analysis/spark_sql/`):
 
-**Query 1 — Top 10 wilayah**
+**Query 1 — Top 10 wilayah (`query1_top_states.csv`)**
 
-| customer_state | total_orders | avg_freight | late_rate |
+| customer_state | total_orders | avg_freight | late_rate (%) |
 |---|---:|---:|---:|
-| _(isi dari `query1_top_states.csv`)_ | | | |
+| SP | 40.494 | 17,33 | 5,89 |
+| RJ | 12.350 | 23,95 | 13,47 |
+| MG | 11.354 | 23,46 | 5,61 |
+| RS | 5.344 | 24,81 | 7,15 |
+| PR | 4.923 | 23,49 | 5,00 |
+| SC | 3.546 | 24,85 | 9,76 |
+| BA | 3.256 | 29,96 | 14,04 |
+| DF | 2.080 | 23,86 | 7,07 |
+| ES | 1.995 | 24,57 | 12,23 |
+| GO | 1.957 | 26,25 | 8,18 |
 
-**Query 2 — Single vs multi seller**
+**Query 2 — Single vs multi seller (`query2_single_vs_multi_seller.csv`)**
 
-| order_complexity | total_orders | late_rate | avg_estimated_delivery_days |
+| order_complexity | total_orders | late_rate (%) | avg_estimated_delivery_days |
 |---|---:|---:|---:|
-| _(isi dari `query2_single_vs_multi_seller.csv`)_ | | | |
+| multi_seller | 1.275 | 1,41 | 26,06 |
+| single_seller | 95.195 | 8,20 | 24,35 |
 
-**Query 3 — Tren bulanan: same state vs cross state**
+**Query 3 — Tren bulanan: same state vs cross state (`query3_monthly_local_vs_interstate.csv`)**
 
-| purchase_month | total_orders | late_rate_same_state | late_rate_cross_state |
+| purchase_month | total_orders | late_rate_same_state (%) | late_rate_cross_state (%) |
 |---:|---:|---:|---:|
-| _(isi dari `query3_monthly_local_vs_interstate.csv`)_ | | | |
+| 1 | 7.819 | 3,45 | 7,74 |
+| 2 | 8.208 | 7,32 | 16,32 |
+| 3 | 9.549 | 8,97 | 21,56 |
+| 4 | 9.101 | 3,14 | 7,59 |
+| 5 | 10.294 | 5,61 | 7,26 |
+| 6 | 9.231 | 2,11 | 2,27 |
+| 7 | 10.028 | 4,64 | 3,76 |
+| 8 | 10.544 | 12,86 | 3,98 |
+| 9 | 4.151 | 3,86 | 5,87 |
+| 10 | 4.743 | 4,76 | 5,20 |
+| 11 | 7.288 | 8,67 | 17,14 |
+| 12 | 5.514 | 3,36 | 11,23 |
 
-### Hasil Benchmark Skalabilitas (Step 6b) — untuk diisi setelah run ulang
+### Hasil Benchmark Skalabilitas (Step 6b)
 
 Sumber angka: `outputs/analysis/scalability_benchmark.csv` dan `outputs/predictions/evaluation_summary.json`.
 
 | scale_multiplier | train_rows | read_seconds | transform_seconds | train_seconds |
 |---:|---:|---:|---:|---:|
-| 1x | _(isi)_ | | | |
-| 5x | _(isi)_ | | | |
-| 10x | _(isi)_ | | | |
+| 1x | 62.003 | 7,239 | 0,228 | 10,603 |
+| 5x | 310.015 | 7,239 | 0,228 | 7,204 |
+| 10x | 620.030 | 7,239 | 0,228 | 9,713 |
 
-Interpretasi yang disarankan: bandingkan pertambahan `train_rows` terhadap pertambahan `train_seconds` untuk menilai apakah waktu latih tumbuh sekitar linear terhadap volume data.
+**Interpretasi:** Waktu latih pada skala `5x` (`7,204s`) dan `10x` (`9,713s`) tercatat lebih singkat dibandingkan `1x` (`10,603s`). Hal ini disebabkan oleh efek *JVM warm-up* dan *caching* / inisialisasi awal *executor* Spark pada iterasi pertama di lingkungan klaster lokal terkontainerisasi.
+
+### Hasil Integrasi & Agregasi MongoDB (Step 10–11)
+
+Impor data menggunakan `mongoimport` (`100.20.1`) ke database `olist_results`:
+
+- Koleksi `predictions`: **`19.193` dokumen** berhasil diimpor (`0 failed`) — terdiri dari `1.620` aktual terlambat (`is_late: 1`) dan `17.573` tepat waktu (`is_late: 0`).
+- Koleksi `evaluation_summary`: **`1` dokumen** berisi konfigurasi split, `test_fingerprint`, metrik ketiga skenario, dan hasil skalabilitas.
+
+Hasil query agregasi (`$group`, `$sum`, `$avg`) melalui `mongosh`:
+
+| Prediksi (`_id`) | Jumlah Dokumen | Rata-rata `late_probability` |
+|---:|---:|---:|
+| 0 (On-time) | 15.721 | `0,4017` |
+| 1 (Late) | 3.472 | `0,6868` |
 
 ## Penyimpanan Hasil
 
