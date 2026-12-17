@@ -1,7 +1,9 @@
 
+import time
+
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
-    col, when, lit, count, sum as spark_sum
+    col, when, lit, count, sum as spark_sum, hash as spark_hash
 )
 
 from pyspark.ml import Pipeline
@@ -48,31 +50,70 @@ PREDICTION_PATH = (
 )
 
 # =====================================================
+# KONFIGURASI SPLIT KONSTAN
+# Harus identik di seluruh skrip pemodelan
+# (04, 05, 06, 06b, 07) agar seluruh tabel metrik
+# dievaluasi pada data uji (20%) yang sama persis.
+# =====================================================
+
+TRAIN_RATIO = 0.64
+VALIDATION_RATIO = 0.16
+TEST_RATIO = 0.20
+RANDOM_SEED = 42
+
+
+def print_fingerprint(df, label="TEST"):
+    """Mencetak fingerprint data uji sebagai bukti pembagian identik."""
+    row = df.agg(
+        count(lit(1)).alias("rows"),
+        spark_sum(spark_hash(col("order_id"))).alias("checksum")
+    ).first()
+
+    print(
+        f"{label} FINGERPRINT | rows={row['rows']:,} "
+        f"| checksum={row['checksum']}"
+    )
+
+    return row
+
+# =====================================================
 # 2. LOAD DATASET
 # =====================================================
 
 print("\n========== 1. LOAD DATASET ==========")
 
+t_read_start = time.time()
+
 data = spark.read.parquet(INPUT_PATH)
 
-print("Total rows:", data.count())
+total_rows = data.count()
+
+read_seconds = time.time() - t_read_start
+
+print("Total rows:", total_rows)
+print("Read HDFS (seconds):", round(read_seconds, 3))
 
 # =====================================================
-# 3. SPLIT TRAINING AND TESTING
+# 3. SPLIT DATASET (64:16:20, seed=42)
 # =====================================================
 
 print("\n========== 2. SPLIT DATASET ==========")
 
-train_data, test_data = data.randomSplit(
-    [0.8, 0.2],
-    seed=42
+train_data, validation_data, test_data = data.randomSplit(
+    [TRAIN_RATIO, VALIDATION_RATIO, TEST_RATIO],
+    seed=RANDOM_SEED
 )
 
 train_count = train_data.count()
+validation_count = validation_data.count()
 test_count = test_data.count()
 
 print("Training data:", train_count)
+print("Validation data:", validation_count)
 print("Testing data:", test_count)
+print("Split ratio: 64:16:20 (seed=42)")
+
+print_fingerprint(test_data, "TEST")
 
 print("\nTraining distribution:")
 train_data.groupBy("is_late").count().show()
@@ -194,9 +235,14 @@ pipeline = Pipeline(stages=[
 
 print("\n========== 6. MODEL TRAINING ==========")
 
+t_fit_start = time.time()
+
 model = pipeline.fit(train_data)
 
+fit_seconds = time.time() - t_fit_start
+
 print("Training completed successfully.")
+print("Model fit (seconds):", round(fit_seconds, 3))
 
 # =====================================================
 # 8. MODEL PREDICTION
@@ -345,6 +391,12 @@ predictions.select(
 
 print("Model saved:", MODEL_PATH)
 print("Predictions saved:", PREDICTION_PATH)
+
+print("\n========== TIMING SUMMARY ==========")
+
+print("Read HDFS (seconds)   :", round(read_seconds, 3))
+print("Model fit (seconds)   :", round(fit_seconds, 3))
+print("Split ratio           : 64:16:20 (seed=42)")
 
 print("\n========== TRAINING COMPLETED ==========")
 

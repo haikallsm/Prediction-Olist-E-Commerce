@@ -1,4 +1,33 @@
-Step 1 Data Exploration
+============================================================
+STEP 0 - MENJALANKAN SELURUH SERVICE
+============================================================
+docker compose up -d
+docker compose ps
+
+Service yang berjalan:
+- olist-namenode     (Hadoop NameNode, port 9870)
+- olist-datanode     (Hadoop DataNode, port 9864)
+- olist-spark-master (Spark Master, port 8080 / 7077)
+- olist-spark-worker (Spark Worker, port 8081)
+- olist-mongodb      (MongoDB 7, port 27017)
+
+Catatan mount volume:
+- ./outputs  -> spark-master :/opt/spark-outputs  (tempat skrip menulis hasil lokal)
+- ./outputs  -> olist-mongodb:/data/outputs (read-only, untuk mongoimport)
+
+Jika muncul "permission denied" saat menulis ke /opt/spark-outputs:
+   docker compose exec -u root spark-master chmod 777 /opt/spark-outputs
+atau jalankan spark-submit sebagai root:
+   docker compose exec -u root spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/<skrip>.py
+
+Instalasi dependency di dalam container (sekali saja, ulangi jika container dibuat ulang):
+   docker compose exec -u root spark-master python3 -m pip install numpy==1.24.4 pandas==2.0.3
+   docker compose exec -u root spark-worker python3 -m pip install numpy==1.24.4 pandas==2.0.3
+
+
+============================================================
+STEP 1 - DATA EXPLORATION
+============================================================
 1. buat direktori di HDFS untuk upload dataset
    docker compose exec namenode hdfs dfs -mkdir -p /olist/raw
    docker compose exec namenode hdfs dfs -mkdir -p /olist/processed
@@ -10,7 +39,10 @@ Step 1 Data Exploration
 3. Membaca lima CSV dari HDFS dan Data Exploration
    docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/01_data_exploration.py
 
-Step 2 Data Understanding dan EDA
+
+============================================================
+STEP 2 - DATA UNDERSTANDING / EDA (SPARK)
+============================================================
 akan melakukan tiga analisis awal:
 - Analisis 1: Distribusi status pesanan (order_status).
 - Analisis 2: Kelengkapan timestamp pengiriman.
@@ -19,7 +51,10 @@ akan melakukan tiga analisis awal:
 jalankan data_understanding (EDA)
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/02_data_understanding.py
 
-Step 3 prepare_dataset
+
+============================================================
+STEP 3 - PREPARE DATASET (PREPROCESSING)
+============================================================
 jalankan prepare_dataset (preprocessing)
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/03_prepare_dataset.py
 
@@ -28,7 +63,6 @@ docker compose exec namenode hdfs dfs -chmod -R 777 /olist/processed
 
 untuk menyimpan hasil preprocessing dataset
 docker compose exec namenode hdfs dfs -ls /olist/processed/
-
 
 - import ke direktori windows
 Salin dataset dari HDFS ke container NameNode
@@ -40,23 +74,56 @@ docker compose cp namenode:/tmp/model_dataset data/processed/model_dataset
 periksa hasil
 dir data\processed\model_dataset
 
-Step 4 Training Logistic Regression
-docker compose exec namenode hdfs dfs -chmod 777 /olist/results
+
+============================================================
+STEP 3b - 3 ANALISIS BISNIS MENGGUNAKAN SPARK SQL  (BARU)
+============================================================
+Skrip: src/03b_spark_sql_analysis.py
+- Membaca dataset bersih hasil join (model_dataset) lalu mendaftarkannya
+  sebagai temporary view "model_dataset".
+- Menjalankan 3 query terpisah menggunakan spark.sql():
+  Query 1: Top 10 customer_state (jumlah pesanan, rata-rata freight, late_rate)
+  Query 2: single_seller vs multi_seller (late_rate, rata-rata estimated_delivery_days)
+  Query 3: tren bulanan late_rate - pengiriman same_state vs cross_state
+- Setiap query dicetak ke terminal DAN disimpan ke outputs/analysis/spark_sql/
+
+jalankan
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/03b_spark_sql_analysis.py
+
+periksa hasil (langsung muncul di folder proyek, tanpa docker cp)
+dir outputs\analysis\spark_sql
+
+file yang dihasilkan:
+- query1_top_states.csv
+- query2_single_vs_multi_seller.csv
+- query3_monthly_local_vs_interstate.csv
+
+
+============================================================
+STEP 4 - TRAINING LOGISTIC REGRESSION
+============================================================
+SPLIT KONSTAN (berlaku untuk Step 4, 5, 6, 6b, 7):
+64% Train : 16% Validation : 20% Test, seed = 42
+-> seluruh skenario dievaluasi pada data uji (20%) yang SAMA PERSIS.
 
 jalankan Training Logistic Regression
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/04_train_logistic_regression.py
 
 jika error disuruh install numpy
-Install NumPy di Spark Master sebagai root
 docker compose exec -u root spark-master python3 -m pip install numpy==1.24.4
-
-Install NumPy di Spark Worker sebagai root
 docker compose exec -u root spark-worker python3 -m pip install numpy==1.24.4
 
 cek hasil training
 docker compose exec namenode hdfs dfs -ls /olist/results/
 
-Step 5 perbandingan class Weight
+Catat dua baris bukti di console (wajib sama di semua step):
+- "TEST FINGERPRINT | rows=... | checksum=..."
+- "Read HDFS (seconds)" dan "Model fit (seconds)"
+
+
+============================================================
+STEP 5 - PERBANDINGAN CLASS WEIGHT
+============================================================
 05_compare_class_weight adalah kode Perbandingan Logistic Regression tanpa Class Weight dan dengan Class Weight
 Tujuannya adalah mengetahui apakah pembobotan kelas yang sebelumnya kita gunakan benar-benar membantu model mendeteksi pesanan terlambat.
 Metrik perbandingan
@@ -69,32 +136,88 @@ Metrik perbandingan
 jalankan perbandingan
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/05_compare_class_weight.py
 
-step 6 threshold tunning
-install pandas di spark master dan spark worker
-docker compose exec -u root spark-master python3 -m pip install pandas==2.0.3
-docker compose exec -u root spark-worker python3 -m pip install pandas==2.0.3
+output baru (langsung di folder proyek):
+outputs/analysis/metrics/metrics_comparison.json
 
+periksa
+type outputs\analysis\metrics\metrics_comparison.json
+
+
+============================================================
+STEP 6 - THRESHOLD TUNING
+============================================================
 jalankan tunning
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/06_threshold_tuning.py
 
+output baru (langsung di folder proyek):
+outputs/analysis/metrics/metrics_threshold_tuning.json
 
-Step 7 prediction_analysis
+periksa
+type outputs\analysis\metrics\metrics_threshold_tuning.json
+
+
+============================================================
+STEP 6b - BENCHMARK SKALABILITAS & WAKTU EKSEKUSI  (BARU)
+============================================================
+Skrip: src/06b_scalability_benchmark.py
+Mengukur 3 tahap dengan time.time():
+- Stage 1 : pembacaan data dari HDFS
+- Stage 2 : waktu latih (model.fit) untuk data latih 1x, 5x, 10x (penggandaan via .union())
+- Stage 3 : waktu transform/inferensi pada data uji
+
+jalankan benchmark
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/06b_scalability_benchmark.py
+
+periksa tabel perbandingan
+type outputs\analysis\scalability_benchmark.csv
+
+file yang dihasilkan:
+outputs/analysis/scalability_benchmark.csv
+kolom: scale_multiplier, train_rows, read_seconds, transform_seconds, train_seconds
+
+
+============================================================
+STEP 7 - PREDICTION ANALYSIS + EKSPOR JSON
+============================================================
 jalan prediction_analysis
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/07_prediction_analysis.py
 
+output:
+1. Parquet analisis di HDFS
+   docker compose exec namenode hdfs dfs -ls /olist/results/prediction_analysis
 
-step 8 Visualisasi Hasil Eksperimen dan Penyusunan Hasil Penelitian.
+2. JSON prediksi di HDFS (format JSON-Lines)
+   docker compose exec namenode hdfs dfs -ls /olist/results/predictions_json
+
+3. JSON prediksi lokal (format JSON array, siap untuk mongoimport)
+   dir outputs\predictions
+
+kolom prediksi: order_id, customer_state, estimated_delivery_days,
+                is_late, prediction, late_probability
+
+
+============================================================
+STEP 8 - EXPORT DATA VISUALISASI + EVALUATION SUMMARY
+============================================================
 jalankan 08_export_visualization_data
 docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://olist-spark-master:7077 /opt/spark-apps/08_export_visualization_data.py
 
 buat direktori di analysis
 mkdir outputs\analysis\visualization_data
 
-salin file dari container Spark ke folder proyek
+salin file CSV dari container Spark ke folder proyek
 docker cp olist-spark-master:/tmp/olist_visualization_data/. outputs/analysis/visualization_data/
 
+output baru (langsung di folder proyek, tanpa docker cp):
+outputs/predictions/evaluation_summary.json
 
-Step 9 Visualisasi Hasil Eksperimen
+periksa ringkasan evaluasi seluruh skenario + hasil benchmark 1x/5x/10x
+type outputs\predictions\evaluation_summary.json
+
+
+============================================================
+STEP 9 - VISUALISASI HASIL EKSPERIMEN
+============================================================
 install matplotlib jika tidak
 python -m pip install matplotlib
 
@@ -103,3 +226,40 @@ mkdir outputs\analysis\visualizations
 
 jalankan scripts untuk Visualisasi di direktori utama proyek
 python src\09_visualize_results.py
+
+
+============================================================
+STEP 10 - IMPOR HASIL KE MONGODB (NOSQL)  (BARU)
+============================================================
+0. pastikan service MongoDB sudah berjalan
+docker compose ps
+
+1. verifikasi tools bawaan image mongo:7 (harus tercetak versinya)
+docker compose exec olist-mongodb mongoimport --version
+docker compose exec olist-mongodb mongosh --version
+
+2. impor prediksi data uji (JSON array -> collection "predictions")
+docker compose exec olist-mongodb mongoimport --host 127.0.0.1 --port 27017 --db olist_results --collection predictions --jsonArray --drop --file /data/outputs/predictions/predictions.json
+
+3. impor ringkasan evaluasi (1 dokumen -> collection "evaluation_summary")
+docker compose exec olist-mongodb mongoimport --host 127.0.0.1 --port 27017 --db olist_results --collection evaluation_summary --drop --file /data/outputs/predictions/evaluation_summary.json
+
+
+============================================================
+STEP 11 - VERIFIKASI PEMBACAAN MONGODB  (BARU)
+============================================================
+1. ringkasan: daftar collection, jumlah dokumen, dan contoh dokumen
+   (tidak mengandung karakter $ sehingga aman untuk PowerShell/cmd/bash)
+docker compose exec olist-mongodb mongosh --quiet --eval "const d = db.getSiblingDB('olist_results'); print('collections : ' + d.getCollectionNames().join(', ')); print('predictions : ' + d.predictions.countDocuments() + ' dokumen'); print('late (1)    : ' + d.predictions.countDocuments({is_late: 1})); print('on-time (0) : ' + d.predictions.countDocuments({is_late: 0})); printjson(d.predictions.findOne()); printjson(d.evaluation_summary.findOne());"
+
+2. baca 3 prediksi pesanan terlambat
+docker compose exec olist-mongodb mongosh --quiet --eval "const d = db.getSiblingDB('olist_results'); printjson(d.predictions.find({is_late: 1}).limit(3).toArray());"
+
+3. AGREGASI: rata-rata probabilitas keterlambatan per kelas prediksi
+   Khusus PowerShell (tanda kutip tunggal agar karakter $ tidak diekspansi):
+docker compose exec olist-mongodb mongosh --quiet --eval 'const d = db.getSiblingDB("olist_results"); printjson(d.predictions.aggregate([{$group:{_id:"$prediction",jumlah:{$sum:1},rata_rata_probabilitas:{$avg:"$late_probability"}}},{$sort:{_id:1}}]).toArray());'
+
+   Untuk bash, gunakan bentuk yang sama (kutip tunggal juga aman di bash).
+
+4. aggregation ringkasan evaluasi dari collection evaluation_summary
+docker compose exec olist-mongodb mongosh --quiet --eval "const d = db.getSiblingDB('olist_results'); print('scenario   : acc / late_f1'); const s = d.evaluation_summary.findOne(); Object.keys(s.scenarios).forEach(k => print('  ' + k + ' : ' + s.scenarios[k].accuracy + ' / ' + s.scenarios[k].late_f1)); print('scalability: ' + s.scalability.map(r => r.scale_multiplier + 'x=' + r.train_seconds + 's').join(', '));"

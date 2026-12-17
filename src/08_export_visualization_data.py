@@ -1,4 +1,8 @@
+import csv
+import json
 import os
+from datetime import datetime
+
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, count, avg, round as spark_round
 
@@ -12,6 +16,15 @@ INPUT_PATH = (
 )
 
 OUTPUT_DIR = "/tmp/olist_visualization_data"
+
+# Folder output lokal (di-mount dari host oleh docker-compose)
+LOCAL_ANALYSIS_DIR = "/opt/spark-outputs/analysis"
+LOCAL_METRICS_DIR = os.path.join(LOCAL_ANALYSIS_DIR, "metrics")
+LOCAL_PREDICTIONS_DIR = "/opt/spark-outputs/predictions"
+
+SUMMARY_PATH = os.path.join(
+    LOCAL_PREDICTIONS_DIR, "evaluation_summary.json"
+)
 
 # ============================================================
 # SPARK SESSION
@@ -30,6 +43,37 @@ def print_section(number, title):
     print("\n" + "=" * 60)
     print(f"[{number}] {title}")
     print("=" * 60)
+
+
+def load_json(filename):
+    """Membaca file JSON hasil ekspor skrip 05 / 06."""
+    file_path = os.path.join(LOCAL_METRICS_DIR, filename)
+
+    with open(file_path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def load_scalability_csv():
+    """Membaca tabel benchmark hasil ekspor skrip 06b."""
+    file_path = os.path.join(
+        LOCAL_ANALYSIS_DIR, "scalability_benchmark.csv"
+    )
+
+    with open(file_path, newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+
+    for row in rows:
+        row["scale_multiplier"] = int(row["scale_multiplier"])
+        row["train_rows"] = int(row["train_rows"])
+
+        for key in (
+            "read_seconds",
+            "transform_seconds",
+            "train_seconds"
+        ):
+            row[key] = float(row[key])
+
+    return rows
 
 
 try:
@@ -183,14 +227,120 @@ try:
     print("Exported: probability_analysis.csv")
 
     # --------------------------------------------------------
+    # 07. BUILD EVALUATION SUMMARY JSON
+    # --------------------------------------------------------
+
+    print_section("07", "BUILD EVALUATION SUMMARY JSON")
+
+    comparison = load_json("metrics_comparison.json")
+    threshold = load_json("metrics_threshold_tuning.json")
+    scalability = load_scalability_csv()
+
+    # Semua skenario dievaluasi pada test set yang sama
+    fingerprint_match = (
+        comparison["test_fingerprint"]
+        == threshold["test_fingerprint"]
+    )
+
+    print(
+        "Test fingerprint match:",
+        "YES" if fingerprint_match else "NO"
+    )
+    print(
+        "Test rows:",
+        f"{comparison['test_fingerprint']['rows']:,}"
+    )
+    print("Scenarios loaded:", len(comparison["scenarios"]) + 1)
+
+    scenarios = {}
+    scenarios.update(comparison["scenarios"])
+    scenarios.update(threshold["scenarios"])
+
+    summary_payload = {
+        "project": "Prediction-Olist-E-Commerce",
+        "generated_at": datetime.now().isoformat(
+            timespec="seconds"
+        ),
+        "split": comparison["split"],
+        "test_fingerprint": comparison["test_fingerprint"],
+        "test_fingerprint_match": fingerprint_match,
+        "class_weights": {
+            "weighted_comparison":
+                comparison["class_weight_positive"],
+            "threshold_tuning":
+                threshold["class_weight_positive"]
+        },
+        "scenarios": scenarios,
+        "threshold_tuning_validation": {
+            "best_threshold": threshold["best_threshold"],
+            **threshold["validation_metrics"]
+        },
+        "scalability": scalability,
+        "stage_timing_seconds": {
+            "read_hdfs": scalability[0]["read_seconds"],
+            "transform_inference":
+                scalability[0]["transform_seconds"],
+            "train_1x": scalability[0]["train_seconds"],
+            "fit_baseline":
+                comparison["timing_seconds"]["fit_baseline"],
+            "fit_weighted":
+                comparison["timing_seconds"]["fit_weighted"],
+            "fit_threshold_model":
+                threshold["timing_seconds"]["model_fit"]
+        },
+        "sources": {
+            "metrics_comparison":
+                os.path.join(
+                    LOCAL_METRICS_DIR,
+                    "metrics_comparison.json"
+                ),
+            "metrics_threshold_tuning":
+                os.path.join(
+                    LOCAL_METRICS_DIR,
+                    "metrics_threshold_tuning.json"
+                ),
+            "scalability_benchmark":
+                os.path.join(
+                    LOCAL_ANALYSIS_DIR,
+                    "scalability_benchmark.csv"
+                )
+        }
+    }
+
+    os.makedirs(LOCAL_PREDICTIONS_DIR, exist_ok=True)
+
+    with open(SUMMARY_PATH, "w", encoding="utf-8") as handle:
+        json.dump(summary_payload, handle, indent=2)
+
+    print("Evaluation summary saved:", SUMMARY_PATH)
+
+    print("\nEVALUATION SUMMARY PREVIEW")
+    print("-" * 60)
+
+    for name, metrics in scenarios.items():
+        print(
+            f"{name:<32} "
+            f"acc={metrics.get('accuracy', 0):.4f} "
+            f"late_f1={metrics.get('late_f1', 0):.4f}"
+        )
+
+    for row in scalability:
+        print(
+            f"scale {row['scale_multiplier']:>2}x "
+            f"| rows={row['train_rows']:>9,} "
+            f"| train={row['train_seconds']:.3f}s"
+        )
+
+    # --------------------------------------------------------
     # COMPLETION
     # --------------------------------------------------------
 
-    print_section("07", "EXPORT COMPLETED")
+    print_section("08", "EXPORT COMPLETED")
 
     print(f"Total records analyzed : {total:,}")
     print("Total CSV files        : 5")
     print(f"Container output       : {OUTPUT_DIR}")
+    print(f"Evaluation summary     : {SUMMARY_PATH}")
 
     print("\nAll visualization data exported successfully.")
 

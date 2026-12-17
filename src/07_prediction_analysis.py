@@ -1,7 +1,11 @@
 
+import json
+import os
+
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
-    col, when, count, avg, round as spark_round
+    col, when, count, avg, lit, round as spark_round,
+    sum as spark_sum, hash as spark_hash
 )
 from pyspark.ml.functions import vector_to_array
 
@@ -17,6 +21,16 @@ PREDICTION_PATH = (
 OUTPUT_PATH = (
     "hdfs://olist-namenode:9000/olist/results/"
     "prediction_analysis"
+)
+
+# Ekspor JSON prediksi
+HDFS_JSON_PATH = (
+    "hdfs://olist-namenode:9000/olist/results/predictions_json"
+)
+
+# Folder output lokal (di-mount dari host oleh docker-compose)
+LOCAL_PREDICTIONS_PATH = (
+    "/opt/spark-outputs/predictions/predictions.json"
 )
 
 # ============================================================
@@ -238,6 +252,69 @@ try:
     print_metric("HDFS location", OUTPUT_PATH)
 
     # ========================================================
+    # 9. EXPORT PREDICTIONS TO JSON (HDFS + LOKAL)
+    # ========================================================
+
+    print_section("09", "EXPORT PREDICTIONS TO JSON")
+
+    export_df = (
+        df.withColumn(
+            "late_probability",
+            vector_to_array(col("probability"))[1]
+        )
+        .select(
+            "order_id",
+            "customer_state",
+            "estimated_delivery_days",
+            "is_late",
+            "prediction",
+            "late_probability"
+        )
+        .withColumn("is_late", col("is_late").cast("int"))
+        .withColumn("prediction", col("prediction").cast("int"))
+    )
+
+    export_count = export_df.count()
+
+    # (a) JSON di HDFS - format JSON-Lines native Spark
+    export_df.write.mode("overwrite").json(HDFS_JSON_PATH)
+
+    print_metric("HDFS JSON location", HDFS_JSON_PATH)
+    print_metric("HDFS JSON rows", f"{export_count:,}")
+
+    # (b) JSON array di lokal - siap untuk mongoimport --jsonArray
+    os.makedirs(
+        os.path.dirname(LOCAL_PREDICTIONS_PATH),
+        exist_ok=True
+    )
+
+    json_rows = [
+        json.loads(line)
+        for line in export_df.toJSON().collect()
+    ]
+
+    with open(
+        LOCAL_PREDICTIONS_PATH, "w", encoding="utf-8"
+    ) as handle:
+        json.dump(json_rows, handle, indent=2)
+
+    print_metric("Local JSON location", LOCAL_PREDICTIONS_PATH)
+    print_metric("Local JSON format", "JSON array")
+    print_metric("Local JSON rows", f"{len(json_rows):,}")
+
+    # Fingerprint sebagai bukti data uji yang sama dengan 04/05/06
+    fingerprint = export_df.agg(
+        count(lit(1)).alias("rows"),
+        spark_sum(spark_hash(col("order_id"))).alias("checksum")
+    ).first()
+
+    print_metric(
+        "PREDICTION FINGERPRINT",
+        f"rows={fingerprint['rows']:,} "
+        f"| checksum={fingerprint['checksum']}"
+    )
+
+    # ========================================================
     # COMPLETION
     # ========================================================
 
@@ -247,6 +324,8 @@ try:
     print_metric("Correct predictions", f"{correct_predictions:,}")
     print_metric("Incorrect predictions", f"{total_errors:,}")
     print_metric("Saved to HDFS", "YES")
+    print_metric("Predictions JSON (HDFS)", HDFS_JSON_PATH)
+    print_metric("Predictions JSON (local)", LOCAL_PREDICTIONS_PATH)
 
 finally:
     spark.stop()

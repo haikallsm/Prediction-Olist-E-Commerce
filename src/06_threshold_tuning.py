@@ -1,7 +1,11 @@
 
+import json
+import os
+import time
+
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
-    col, when, lit, sum as spark_sum
+    col, when, lit, count, sum as spark_sum, hash as spark_hash
 )
 from pyspark.ml import Pipeline
 from pyspark.ml.feature import (
@@ -34,28 +38,66 @@ MODEL_PATH = "hdfs://olist-namenode:9000/olist/results/logistic_regression_12_fe
 
 PREDICTION_PATH = "hdfs://olist-namenode:9000/olist/results/logistic_regression_12_features_threshold_predictions"
 
+# Folder output lokal (di-mount dari host oleh docker-compose)
+LOCAL_METRICS_DIR = "/opt/spark-outputs/analysis/metrics"
+
+# ============================================================
+# KONFIGURASI SPLIT KONSTAN
+# Identik di seluruh skrip pemodelan
+# (04, 05, 06, 06b, 07) agar seluruh tabel metrik
+# dievaluasi pada data uji (20%) yang sama persis.
+# ============================================================
+
+TRAIN_RATIO = 0.64
+VALIDATION_RATIO = 0.16
+TEST_RATIO = 0.20
+RANDOM_SEED = 42
+
+
+def print_fingerprint(df, label="TEST"):
+    """Mencetak fingerprint data uji sebagai bukti pembagian identik."""
+    row = df.agg(
+        count(lit(1)).alias("rows"),
+        spark_sum(spark_hash(col("order_id"))).alias("checksum")
+    ).first()
+
+    print(
+        f"{label} FINGERPRINT | rows={row['rows']:,} "
+        f"| checksum={row['checksum']}"
+    )
+
+    return row
+
+
 # ============================================================
 # 2. LOAD DATASET
 # ============================================================
 
 print("\n========== LOAD DATASET ==========")
 
+t_read_start = time.time()
+
 df = spark.read.parquet(DATA_PATH)
 
 df = df.withColumn("is_late", col("is_late").cast("double"))
 
-print("Total data:", df.count())
+total_rows = df.count()
+
+read_seconds = time.time() - t_read_start
+
+print("Total data:", total_rows)
+print("Read HDFS (seconds):", round(read_seconds, 3))
 
 
 # ============================================================
-# 3. SPLIT DATA: TRAIN, VALIDATION, TEST
+# 3. SPLIT DATA: TRAIN, VALIDATION, TEST (64:16:20, seed=42)
 # ============================================================
 
 print("\n========== DATA SPLITTING ==========")
 
 train_data, validation_data, test_data = df.randomSplit(
-    [0.64, 0.16, 0.20],
-    seed=2026
+    [TRAIN_RATIO, VALIDATION_RATIO, TEST_RATIO],
+    seed=RANDOM_SEED
 )
 
 train_data = train_data.cache()
@@ -65,6 +107,9 @@ test_data = test_data.cache()
 print("Training data:", train_data.count())
 print("Validation data:", validation_data.count())
 print("Testing data:", test_data.count())
+print("Split ratio: 64:16:20 (seed=42)")
+
+test_fingerprint_row = print_fingerprint(test_data, "TEST")
 
 
 # ============================================================
@@ -178,9 +223,14 @@ pipeline = Pipeline(
 
 print("\n========== MODEL TRAINING ==========")
 
+t_fit_start = time.time()
+
 model = pipeline.fit(train_data)
 
+fit_seconds = time.time() - t_fit_start
+
 print("Model training completed.")
+print("Model fit (seconds):", round(fit_seconds, 3))
 
 
 # ============================================================
@@ -338,18 +388,18 @@ print("\n========== FINAL TEST EVALUATION ==========")
 # Set threshold on the Logistic Regression model
 model.stages[-1].setThreshold(float(best_threshold))
 
-test_predictions = model.transform(test_data)
-
-test_predictions = test_predictions.cache()
+test_predictions = (
+    model.transform(test_data)
+    .withColumn(
+        "late_probability",
+        vector_to_array(col("probability"))[1]
+    )
+    .cache()
+)
 
 # Calculate final metrics
 test_result = evaluate_threshold(
-    test_predictions
-    .select(
-        "is_late",
-        vector_to_array(col("probability"))[1]
-        .alias("late_probability")
-    ),
+    test_predictions.select("is_late", "late_probability"),
     best_threshold
 )
 
@@ -382,7 +432,66 @@ print("True Positive (TP):", tp)
 
 
 # ============================================================
-# 11. SAVE MODEL AND PREDICTIONS TO HDFS
+# 11. SAVE METRICS JSON (UNTUK EVALUATION SUMMARY)
+# ============================================================
+
+print("\n========== SAVE METRICS JSON ==========")
+
+metrics_payload = {
+    "experiment": "threshold_tuning",
+    "model": "LogisticRegression(maxIter=100, regParam=0.01)",
+    "split": {
+        "train": TRAIN_RATIO,
+        "validation": VALIDATION_RATIO,
+        "test": TEST_RATIO,
+        "seed": RANDOM_SEED
+    },
+    "test_fingerprint": {
+        "rows": int(test_fingerprint_row["rows"]),
+        "checksum": int(test_fingerprint_row["checksum"])
+    },
+    "class_weight_positive": round(positive_weight, 5),
+    "best_threshold": best_threshold,
+    "validation_metrics": {
+        "precision": round(best_result["precision"], 4),
+        "recall": round(best_result["recall"], 4),
+        "f1": round(best_result["f1"], 4)
+    },
+    "timing_seconds": {
+        "read_hdfs": round(read_seconds, 3),
+        "model_fit": round(fit_seconds, 3)
+    },
+    "scenarios": {
+        "weighted_optimal_threshold": {
+            "threshold": best_threshold,
+            "accuracy": round(accuracy, 4),
+            "late_precision": round(precision, 4),
+            "late_recall": round(recall, 4),
+            "late_f1": round(f1, 4),
+            "confusion_matrix": {
+                "tp": int(tp),
+                "fp": int(fp),
+                "fn": int(fn),
+                "tn": int(tn)
+            }
+        }
+    }
+}
+
+os.makedirs(LOCAL_METRICS_DIR, exist_ok=True)
+
+metrics_path = os.path.join(
+    LOCAL_METRICS_DIR, "metrics_threshold_tuning.json"
+)
+
+with open(metrics_path, "w", encoding="utf-8") as handle:
+    json.dump(metrics_payload, handle, indent=2)
+
+print("Metrics JSON saved:", metrics_path)
+
+
+# ============================================================
+# 12. SAVE MODEL AND PREDICTIONS TO HDFS
 # ============================================================
 
 print("\n========== SAVE MODEL ==========")
@@ -398,9 +507,12 @@ print("\n========== SAVE PREDICTIONS ==========")
     test_predictions
     .select(
         "order_id",
+        "customer_state",
+        "estimated_delivery_days",
         "is_late",
         "prediction",
-        "probability"
+        "probability",
+        "late_probability"
     )
     .write
     .mode("overwrite")
@@ -411,7 +523,7 @@ print("Predictions saved:", PREDICTION_PATH)
 
 
 # ============================================================
-# 12. CLEAN UP
+# 13. CLEAN UP
 # ============================================================
 
 train_data.unpersist()
@@ -419,6 +531,13 @@ validation_data.unpersist()
 test_data.unpersist()
 validation_predictions.unpersist()
 test_predictions.unpersist()
+
+print("\n========== TIMING SUMMARY ==========")
+
+print("Read HDFS (seconds) :", round(read_seconds, 3))
+print("Model fit (seconds) :", round(fit_seconds, 3))
+print("Best threshold      :", best_threshold)
+print("Split ratio         : 64:16:20 (seed=42)")
 
 print("\n========== PROCESS COMPLETED ==========")
 

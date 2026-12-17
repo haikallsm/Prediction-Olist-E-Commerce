@@ -1,6 +1,12 @@
 
+import json
+import os
+import time
+
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, when, lit, sum as spark_sum
+from pyspark.sql.functions import (
+    col, when, lit, count, sum as spark_sum, hash as spark_hash
+)
 
 from pyspark.ml import Pipeline
 from pyspark.ml.feature import (
@@ -37,22 +43,64 @@ INPUT_PATH = (
 
 BASE_OUTPUT = "hdfs://olist-namenode:9000/olist/results/"
 
+# Folder output lokal (di-mount dari host oleh docker-compose)
+LOCAL_METRICS_DIR = "/opt/spark-outputs/analysis/metrics"
+
+# =====================================================
+# KONFIGURASI SPLIT KONSTAN
+# Identik di seluruh skrip pemodelan
+# (04, 05, 06, 06b, 07) agar seluruh tabel metrik
+# dievaluasi pada data uji (20%) yang sama persis.
+# =====================================================
+
+TRAIN_RATIO = 0.64
+VALIDATION_RATIO = 0.16
+TEST_RATIO = 0.20
+RANDOM_SEED = 42
+
+
+def print_fingerprint(df, label="TEST"):
+    """Mencetak fingerprint data uji sebagai bukti pembagian identik."""
+    row = df.agg(
+        count(lit(1)).alias("rows"),
+        spark_sum(spark_hash(col("order_id"))).alias("checksum")
+    ).first()
+
+    print(
+        f"{label} FINGERPRINT | rows={row['rows']:,} "
+        f"| checksum={row['checksum']}"
+    )
+
+    return row
+
+
 # =====================================================
 # 2. LOAD AND SPLIT DATA
 # =====================================================
 
 print("\n========== 1. LOAD DATASET ==========")
 
+t_read_start = time.time()
+
 data = spark.read.parquet(INPUT_PATH)
 
-train_data, test_data = data.randomSplit(
-    [0.8, 0.2],
-    seed=42
+total_rows = data.count()
+
+read_seconds = time.time() - t_read_start
+
+train_data, validation_data, test_data = data.randomSplit(
+    [TRAIN_RATIO, VALIDATION_RATIO, TEST_RATIO],
+    seed=RANDOM_SEED
 )
 
-print("Total data:", data.count())
+print("Total data:", total_rows)
 print("Training:", train_data.count())
+print("Validation:", validation_data.count())
 print("Testing:", test_data.count())
+print("Split ratio: 64:16:20 (seed=42)")
+print("Read HDFS (seconds):", round(read_seconds, 3))
+
+test_fingerprint_row = print_fingerprint(test_data, "TEST")
 
 # =====================================================
 # 3. CALCULATE CLASS WEIGHT
@@ -183,9 +231,14 @@ pipeline_weighted = Pipeline(
 
 print("\n========== 5. TRAIN BASELINE MODEL ==========")
 
+t_baseline_start = time.time()
+
 baseline_model = pipeline_baseline.fit(train_data)
 
+baseline_fit_seconds = time.time() - t_baseline_start
+
 print("Baseline training completed.")
+print("Baseline fit (seconds):", round(baseline_fit_seconds, 3))
 
 # =====================================================
 # 7. TRAIN WEIGHTED MODEL
@@ -193,9 +246,14 @@ print("Baseline training completed.")
 
 print("\n========== 6. TRAIN WEIGHTED MODEL ==========")
 
+t_weighted_start = time.time()
+
 weighted_model = pipeline_weighted.fit(weighted_train)
 
+weighted_fit_seconds = time.time() - t_weighted_start
+
 print("Weighted training completed.")
+print("Weighted fit (seconds):", round(weighted_fit_seconds, 3))
 
 # =====================================================
 # 8. EVALUATION FUNCTION
@@ -294,12 +352,18 @@ def evaluate_model(model, test, model_name):
 
     return {
         "model": model_name,
-        "accuracy": accuracy,
-        "weighted_f1": weighted_f1,
-        "auc": auc,
-        "late_precision": precision,
-        "late_recall": recall,
-        "late_f1": f1_late
+        "accuracy": round(accuracy, 4),
+        "weighted_f1": round(weighted_f1, 4),
+        "auc": round(auc, 4),
+        "late_precision": round(precision, 4),
+        "late_recall": round(recall, 4),
+        "late_f1": round(f1_late, 4),
+        "confusion_matrix": {
+            "tp": int(tp),
+            "fp": int(fp),
+            "fn": int(fn),
+            "tn": int(tn)
+        }
     }, predictions
 
 
@@ -350,10 +414,52 @@ for label, key in metrics_to_compare:
     )
 
 # =====================================================
-# 11. SAVE MODELS AND PREDICTIONS
+# 11. SAVE METRICS JSON (UNTUK EVALUATION SUMMARY)
 # =====================================================
 
-print("\n========== 9. SAVE EXPERIMENT RESULTS ==========")
+print("\n========== 11. SAVE METRICS JSON ==========")
+
+metrics_payload = {
+    "experiment": "class_weight_comparison",
+    "model": "LogisticRegression(maxIter=100, regParam=0.01)",
+    "split": {
+        "train": TRAIN_RATIO,
+        "validation": VALIDATION_RATIO,
+        "test": TEST_RATIO,
+        "seed": RANDOM_SEED
+    },
+    "test_fingerprint": {
+        "rows": int(test_fingerprint_row["rows"]),
+        "checksum": int(test_fingerprint_row["checksum"])
+    },
+    "class_weight_positive": round(positive_weight, 4),
+    "timing_seconds": {
+        "read_hdfs": round(read_seconds, 3),
+        "fit_baseline": round(baseline_fit_seconds, 3),
+        "fit_weighted": round(weighted_fit_seconds, 3)
+    },
+    "scenarios": {
+        "baseline_threshold_0.50": baseline_metrics,
+        "weighted_threshold_0.50": weighted_metrics
+    }
+}
+
+os.makedirs(LOCAL_METRICS_DIR, exist_ok=True)
+
+metrics_path = os.path.join(
+    LOCAL_METRICS_DIR, "metrics_comparison.json"
+)
+
+with open(metrics_path, "w", encoding="utf-8") as handle:
+    json.dump(metrics_payload, handle, indent=2)
+
+print("Metrics JSON saved:", metrics_path)
+
+# =====================================================
+# 12. SAVE MODELS AND PREDICTIONS
+# =====================================================
+
+print("\n========== 12. SAVE EXPERIMENT RESULTS ==========")
 
 baseline_model.write().overwrite().save(
     BASE_OUTPUT + "lr_baseline_model"
@@ -378,6 +484,13 @@ weighted_predictions.select(
 print("Baseline model saved.")
 print("Weighted model saved.")
 print("Both prediction datasets saved.")
+
+print("\n========== TIMING SUMMARY ==========")
+
+print("Read HDFS (seconds)    :", round(read_seconds, 3))
+print("Baseline fit (seconds) :", round(baseline_fit_seconds, 3))
+print("Weighted fit (seconds) :", round(weighted_fit_seconds, 3))
+print("Split ratio            : 64:16:20 (seed=42)")
 
 print("\n========== EXPERIMENT COMPLETED ==========")
 

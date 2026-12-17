@@ -57,6 +57,7 @@ services:
       - ./config/hadoop/core-site.xml:/opt/spark/conf/core-site.xml:ro
       - ./config/hadoop/hdfs-site.xml:/opt/spark/conf/hdfs-site.xml:ro
       - ./src:/opt/spark-apps
+      - ./outputs:/opt/spark-outputs
     ports:
       - "8080:8080"
       - "7077:7077"
@@ -100,6 +101,19 @@ services:
       - olist-network
     restart: unless-stopped
 
+  olist-mongodb:
+    image: mongo:7
+    container_name: olist-mongodb
+    hostname: olist-mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - olist_mongodb_data:/data/db
+      - ./outputs:/data/outputs:ro
+    networks:
+      - olist-network
+    restart: unless-stopped
+
 networks:
   olist-network:
     name: olist-bigdata-net
@@ -108,3 +122,4 @@ networks:
 volumes:
   olist_namenode_data:
   olist_datanode_data:
+  olist_mongodb_data:
